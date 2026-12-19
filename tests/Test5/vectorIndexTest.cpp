@@ -8,7 +8,7 @@
 
 // Include your vector index and B+ tree headers
 #include "../../hnswlib/hnswlib/hnswlib.h"
-#include "../../include/vectorindex.h" // The VectorIndex class as discussed earlier
+#include "../../include/vectorIndex.h" // The VectorIndex class as discussed earlier
 
 int main() {
     // Open data.csv

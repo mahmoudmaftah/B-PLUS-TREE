@@ -8,7 +8,7 @@
 
 // Include your vector index and B+ tree headers
 #include "../../hnswlib/hnswlib/hnswlib.h"
-#include "../../include/probabilisticvectorindex.h" // The VectorIndex class as discussed earlier
+#include "../../include/probabilisticVectorIndex.h" // The VectorIndex class as discussed earlier
 
 int main() {
     // Open data.csv
@@ -108,7 +108,7 @@ int main() {
                 int O = std::stoi(col);
 
                 // Run query
-                std::vector<int> neighbors = index.query(qvec, k, Smin, Smax, O);
+                std::vector<int> neighbors = index.query(qvec, k, Smin, Smax);
 
                 // Print results
                 std::cout << "Query " << queryCount << " results: ";

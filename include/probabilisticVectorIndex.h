@@ -9,7 +9,7 @@
 #include <stdexcept>
 
 // Include your B+ tree header (as before)
-#include "./bplustree4.h"
+#include "./BPlusTree4.h"
 
 // HNSW library
 #include "../hnswlib/hnswlib/hnswlib.h"
@@ -74,6 +74,9 @@ public:
         // Insert into B+ Tree (key = s, value = idx)
         tree.insert(s, idx);
 
+        if (hnswIndex->cur_element_count == hnswIndex->max_elements_) {
+            hnswIndex->resizeIndex(2 * hnswIndex->max_elements_);
+        }
         // Insert vector into HNSW
         hnswIndex->addPoint(dataVectors[idx].data(), idx);
     }
@@ -102,7 +105,6 @@ public:
 
         // Count how many data points satisfy [Smin, Smax]
         int S = tree.countInRange(Smin, Smax); // number of valid points
-        std::cout << "S: " << S << std::endl;
         if (S <= 0) {
             return {}; // none satisfy the condition
         }
@@ -112,7 +114,6 @@ public:
 
         // We will choose O using our new "enhanced" method
         int O = computeRequiredO_Enhanced(M, S, k, alpha);  
-        std::cout << "Chosen O: " << O << std::endl;
 
         // 1) Retrieve O approximate neighbors from HNSW
         //    Make sure efSearch is at least O so we actually can retrieve that many
@@ -141,6 +142,14 @@ public:
             result.push_back(distIndex[i].second);
         }
         return result;
+    }
+
+    /**
+     * @brief Number of HNSW candidates to fetch so that, with probability 1 - alpha,
+     *        at least k of them match a filter satisfied by S of the M rows.
+     */
+    int requiredCandidates(int M, int S, int k, double alpha) const {
+        return computeRequiredO_Enhanced(M, S, k, alpha);
     }
 
 private:

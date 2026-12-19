@@ -6,7 +6,7 @@
 #include <stdexcept>
 
 // Include your naive vector index header
-#include "../../include/naivevectorindex.h" 
+#include "../../include/naiveVectorIndex.h" 
 using namespace std;
 int main() {
     // Open data.csv

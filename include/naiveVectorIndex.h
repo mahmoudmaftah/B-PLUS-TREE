@@ -1,3 +1,6 @@
+#ifndef NAIVE_VECTOR_INDEX_H
+#define NAIVE_VECTOR_INDEX_H
+
 #include <vector>
 #include <algorithm>
 #include <stdexcept>
@@ -80,3 +83,5 @@ private:
         return dist;
     }
 };
+
+#endif // NAIVE_VECTOR_INDEX_H

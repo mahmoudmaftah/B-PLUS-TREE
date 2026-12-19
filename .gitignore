@@ -2,4 +2,3 @@
 .vscode/
 build/
 dist/
-hnswlib/

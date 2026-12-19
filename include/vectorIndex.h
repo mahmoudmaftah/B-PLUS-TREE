@@ -1,3 +1,6 @@
+#ifndef VECTOR_INDEX_H
+#define VECTOR_INDEX_H
+
 #include <cmath>
 #include <vector>
 #include <algorithm>
@@ -8,7 +11,7 @@
 
 
 // Include the B+ tree header file (from previous implementation, modified KeyType to float)
-#include "./bplustree4.h"
+#include "./BPlusTree4.h"
 
 // Include hnswlib
 #include "../hnswlib/hnswlib/hnswlib.h"
@@ -42,6 +45,9 @@ public:
         sValues.push_back(s);
         tree.insert(s, idx);
 
+        if (hnswIndex->cur_element_count == hnswIndex->max_elements_) {
+            hnswIndex->resizeIndex(2 * hnswIndex->max_elements_);
+        }
         hnswIndex->addPoint(dataVectors[idx].data(), idx);
     }
 
@@ -144,3 +150,5 @@ private:
 
     friend class BPlusTree<float,int>;
 };
+
+#endif // VECTOR_INDEX_H
