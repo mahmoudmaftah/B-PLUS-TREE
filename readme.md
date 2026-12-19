@@ -1,211 +1,83 @@
-# README: Advanced B+ Tree and ANN Index Project
+# Filtered vector search with a B+ tree and HNSW
 
-## Table of Contents
+Find the *k* vectors nearest to a query among the rows whose attribute (a price, a date, a score) lies in a given range.
 
-1. [Problem Statement](#problem-statement)
-2. [Directory Structure](#directory-structure)
-3. [Implemented Components](#implemented-components)
-    - [B+ Tree Implementations](#b-tree-implementations)
-    - [Vector Index (HNSW + B+ Tree)](#vector-index-hnsw--b-tree)
-    - [Naive Vector Index](#naive-vector-index)
-    - [Test and Benchmarking Utilities](#test-and-benchmarking-utilities)
-4. [Node Structure and Functions](#node-structure-and-functions)
-5. [Optimizations and Design Decisions](#optimizations-and-design-decisions)
-6. [How to Run and Benchmark](#how-to-run-and-benchmark)
-7. [Future Extensions](#future-extensions)
+HNSW graphs are fast at nearest-neighbor search but know nothing about the attribute. This index pairs the graph with a B+ tree on the attribute and picks, for each query, the cheaper of two access paths:
 
----
+| Path | How it works | Good when |
+|---|---|---|
+| **Scan** | Reads the matching rows from the B+ tree and computes every distance. Exact. | Few rows match |
+| **Graph** | Walks the HNSW graph outwards from the query and keeps the rows that match. | Many rows match |
 
-## Problem Statement
+## How it works
 
-This project addresses the problem of efficiently performing Approximate Nearest Neighbor (ANN) queries on large-scale vector datasets while simultaneously allowing scalar range filtering. ANN queries are fundamental in domains like recommendation systems, computer vision, and natural language processing.
+1. **Counting.** Every B+ tree node stores the number of values below it, so the number of matching rows is known after two root-to-leaf paths, without reading the range.
+2. **Planning.** After a bulk load, and again as the index grows, it times real scans and real graph walks on the current machine. The planner compares the two predicted costs.
+3. **Switching.** The prediction assumes that the attribute is independent of the vectors. When it is not, a walk can visit most of the graph before it finds a match. A planned walk may therefore spend only as much as the scan was predicted to cost; after that, the query switches to the scan and returns an exact answer.
 
-The goal is to:
+```cpp
+#include "include/FilteredVectorIndex.h"
 
-1. Efficiently store and retrieve vectors along with scalar metadata.
-2. Combine scalar range filtering with ANN queries using a hybrid data structure.
-3. Provide multiple implementations of B+ trees tailored for various use cases (unique keys, duplicate keys, and efficient range queries).
-4. Create a benchmarking framework for performance evaluation and visualization.
-
----
-
-## Directory Structure
-
-The project is organized as follows:
-
-```plaintext
-hnswlib
-├── include
-│   ├── BPlusTree2.h             # B+ Tree implementation for unique keys.
-│   ├── BPlusTree3.h             # B+ Tree with support for duplicate keys.
-│   ├── BPlusTree4.h             # B+ Tree optimized for range queries.
-│   ├── probabilisticVectorIndex.h  # Hybrid index (B+ Tree + HNSW).
-│   ├── naiveVectorIndex.h       # Naive ANN index (linear scan for benchmarking).
-│   ├── SequentialScan.h         # Simple sequential scan for validation.
-│   ├── vectorIndex.h            # Generalized vector indexing interface.
-├── src
-│   # Implementation files (if required, optional for header-only classes).
-├── tests
-│   ├── _Data                    # Input data for testing and benchmarking.
-│   │   ├── _data.csv            # Sample input vectors.
-│   │   ├── _queries.csv         # Query vectors.
-│   │   ├── key_value_pairs.txt  # Key-value pairs for B+ Tree testing.
-│   ├── _Output                  # Benchmarking and result outputs.
-│   │   ├── insertion_times      # Insertion time results for B+ Tree variants.
-│   ├── Test2                    # Tests for specific components.
-│   │   ├── Test2.cpp            # Unit tests for B+ Tree.
-│   ├── Test3                    # Benchmarking for B+ Tree.
-│   │   ├── insertionTimes.cpp   # Insertion time benchmarks.
-│   ├── Test5                    # Tests for naive and optimized vector indices.
-│   │   ├── naiveVectorIndexTest.cpp # Tests for naive vector index.
-│   │   ├── vectorIndexTest.cpp  # Tests for hybrid vector index.
-│   ├── Test6                    # Tests for probabilistic vector index.
-│   │   ├── probabilisticVectorIndexTest.cpp # ANN + scalar filtering tests.
-│   ├── generateData.py          # Python script for generating random data.
-│   ├── generateVectorData.py    # Script for generating vector datasets.
+FilteredVectorIndex index(128);
+size_t id = index.insert(vector, price);
+auto neighbors = index.search(query, /*k=*/10, /*lo=*/20.0f, /*hi=*/50.0f);
 ```
 
----
+Rows can also be bulk loaded with several threads, removed, or given a new attribute.
 
-## Implemented Components
+## Results
 
-### B+ Tree Implementations
+SIFT-1M (1,000,000 vectors of dimension 128), recall@10 of at least 0.95, queries per second on one thread. All methods share one graph (M = 16, efConstruction = 200). The search parameter of each method is the cheapest tested setting that reaches the target; the binomial method chooses its own.
 
-We have implemented three versions of the B+ Tree, each tailored for specific use cases:
+| Rows matching | Exact scan | Binomial | Post-filter | hnswlib filter | **Planner** |
+|---|---:|---:|---:|---:|---:|
+| 0.1% | 14,944 | 50 | 72 | 116 | **14,609** |
+| 1% | 1,577 | 391 | 548 | 856 | **1,575** |
+| 3% | 523 | 963 | 1,421 | 2,196 | **2,101** |
+| 10% | 157 | 2,252 | 3,635 | 4,500 | **4,187** |
+| 30% | 50 | 3,804 | 6,295 | 6,746 | **6,392** |
+| 100% | 16 | 5,439 | 8,706 | 8,789 | **8,464** |
+| 10%, all far from the query | 154 | recall 0 | recall 0 | 3 | **74** |
+| 50%, all far from the query | 30 | recall 0 | recall 0 | 5 | **15** |
 
-1. **Unique Key Mapping (BPlusTree2.h):**
-   - Ensures each key maps to a single value.
-   - Ideal for applications where duplicate keys are not allowed.
+- With selective filters the planner is 1.8 times (1% of rows) to 126 times (0.1%) as fast as hnswlib's built-in filter.
+- From 3% upwards it walks the graph as hnswlib does, and is 4 to 7% slower in this run.
+- When the matching rows are far from the query, it costs about twice as much as scanning directly, because it tries the graph first. hnswlib's filter is 3 to 25 times slower than the planner there.
 
-2. **Duplicate Keys Allowed (BPlusTree3.h):**
-   - Supports multiple records with the same key.
-   - Useful for scenarios like secondary indexing where multiple records share the same property.
+Measured on an Intel Core i7-13700HX with g++ 13 on Linux (WSL 2). Ranges are random, with 1,000 queries per row of the table and 200 for the last two. Very slow methods were measured on fewer queries.
 
-3. **Optimized for Range Queries (BPlusTree4.h):**
-   - Designed to handle efficient range queries with duplicate keys.
-   - Essential for filtering operations in the hybrid vector index.
+## Build and test
 
-### Vector Index (HNSW + B+ Tree)
+```bash
+git clone --recursive https://github.com/mahmoudmaftah/B-PLUS-TREE.git
+cd B-PLUS-TREE
+make test
+```
 
-The **probabilisticVectorIndex.h** file combines the high-dimensional vector indexing capabilities of HNSW (Hierarchical Navigable Small World Graph) with the scalar filtering power of a B+ Tree. Key features include:
+The B+ tree is compared with `std::multimap` under random inserts and deletes, with the invariants of every node checked along the way. The index is compared with brute force, including after removals and attribute changes.
 
-- **HNSW for ANN:** Provides efficient approximate nearest neighbor search.
-- **B+ Tree for Filtering:** Filters results based on scalar metadata (e.g., a range [Smin, Smax]).
-- **Probabilistic Candidate Selection:** Dynamically determines the number of candidates to fetch from HNSW to ensure high recall while minimizing unnecessary computations.
+To reproduce the table, download [SIFT-1M](http://ann-benchmarks.com/sift-128-euclidean.hdf5) and run:
 
-### Naive Vector Index
+```bash
+python bench/prepare_sift.py sift-128-euclidean.hdf5 data
+make all
+./build/filtered_search data
+```
 
-For benchmarking purposes, a naive vector index is implemented in **naiveVectorIndex.h**. This index performs linear scans over the entire dataset, ensuring correctness but without optimization. It serves as a baseline for evaluating the performance of the hybrid vector index.
+## Limits
 
-### Test and Benchmarking Utilities
+- The index lives in memory and is not persisted.
+- Searches can run in parallel with each other, but not with updates.
+- The planner does not learn from earlier queries, so a correlated filter pays for the failed walk every time.
 
-- **Data Generation:** Python scripts (
-`generateData.py` and `generateVectorData.py`) generate random datasets or datasets following specific distributions (e.g., normal, uniform) to facilitate controlled benchmarking.
-- **Test Framework:** Tests for all components are provided in the `tests` folder.
-- **Output and Visualization:** Results (e.g., insertion times, query times) are saved to `_Output` and can be visualized using Python's plotting libraries.
+## Files
 
----
+| File | Content |
+|---|---|
+| `include/FilteredVectorIndex.h` | The index and its planner |
+| `include/BPlusTree4.h` | B+ tree with duplicate keys and range counts |
+| `include/probabilisticVectorIndex.h` | Earlier design: fetches enough HNSW candidates that, under a binomial model, *k* of them match with high probability |
+| `include/vectorIndex.h`, `include/naiveVectorIndex.h` | Earlier design with a fixed number of candidates, and a brute-force baseline |
+| `deliverables/Report.pdf` | Report on the earlier designs |
 
-## Interface description
-
-### Node Structure
-The core of the **ProbabilisticVectorIndex** class combines:
-
-1. **B+ Tree Node:**
-   - Key: Scalar value \(s\) (e.g., a numeric property).
-   - Value: Index of the corresponding vector in the dataset.
-
-2. **HNSW Node:**
-   - Stores high-dimensional vectors.
-   - Supports nearest neighbor search with approximate but highly efficient graph traversal.
-
-The B+ Tree nodes allow efficient range queries, while the HNSW nodes enable fast approximate neighbor retrieval for vector data.
-
-### Core Functions
-
-#### Public Methods:
-- **`ProbabilisticVectorIndex(int order):`**
-  - Constructor to initialize the B+ Tree (with the specified order) and prepare the HNSW index.
-
-- **`~ProbabilisticVectorIndex():`**
-  - Destructor to clean up dynamically allocated memory for HNSW structures.
-
-- **`void insert(const std::vector<float>& vec, float s):`**
-  - Inserts a vector and its associated scalar value into the hybrid index.
-  - Updates both the B+ Tree (for scalar filtering) and the HNSW index (for ANN queries).
-
-- **`std::vector<int> query(const std::vector<float>& v, int k, float Smin, float Smax, double alpha = 0.01):`**
-  - Performs a nearest neighbor search for the query vector `v`.
-  - Filters candidates based on scalar range `[Smin, Smax]`.
-  - Dynamically determines the number of candidates \(O\) to retrieve, ensuring a high probability of returning \(k\) valid results.
-
-#### Private Methods:
-- **`int computeRequiredO_BinarySearch(int M, int S, int k, double alpha):`**
-  - Calculates the number of candidates \(O\) to fetch from HNSW using a binary search on the binomial cumulative distribution.
-
-- **`double binomialCDFLessThan(int n, int k, double p):`**
-  - Computes the probability \(P(X < k)\) for \(X \sim 	{Binomial}(n, p)\).
-
-- **`std::vector<int> approximateNearestNeighbors(const std::vector<float>& query, int O):`**
-  - Retrieves the top \(O\) approximate neighbors for a given query vector.
-
-- **`float euclideanDistSquared(const std::vector<float>& a, const std::vector<float>& b):`**
-  - Calculates the squared Euclidean distance between two vectors.
-
----
-
-## Optimizations and Design Decisions
-
-1. **Combination of B+ Tree and HNSW:**
-   - The hybrid index exploits the strengths of both data structures: HNSW efficiently narrows down candidates based on proximity, while the B+ Tree filters these candidates by scalar constraints.
-   
-2. **Dynamic Candidate Selection:**
-   - A probabilistic formula is used to determine the number of candidates (\(O\)) fetched from HNSW, ensuring that the probability of missing the required \(k\) nearest neighbors is negligible.
-
-3. **Specialized B+ Trees:**
-   - Different B+ Tree implementations are provided to cater to diverse requirements (unique keys, duplicate keys, and range queries).
-
-4. **Benchmarking Tools:**
-   - Naive solutions are implemented for benchmarking and validation.
-   - Python scripts are used for visualization and in-depth analysis of results.
-
----
-
-## How to Run and Benchmark
-
-1. **Compile the Tests:**
-   - Use your favorite C++ compiler (e.g., `g++` or `clang++`) to compile the test files. Example:
-     ```bash
-     g++ -std=c++17 -o test6 tests/Test6/probabilisticVectorIndexTest.cpp -I include
-     ./test6
-     ```
-
-2. **Generate Data:**
-   - Run the Python scripts to generate data for benchmarking:
-     ```bash
-     python3 tests/generateData.py
-     ```
-
-3. **Run Benchmarks:**
-   - Run the specific test binaries (e.g., for insertion times or query times).
-   - Outputs will be stored in the `_Output` folder for further analysis.
-
-
----
-
-## Future Extensions
-
-1. **Enhanced Probabilistic Model:**
-   - Incorporate machine learning models to predict the number of candidates \(O\) based on historical query patterns.
-
-2. **Distributed Indexing:**
-   - Extend the hybrid index to support distributed storage and query execution.
-
-3. **Additional Filtering Capabilities:**
-   - Add support for more complex filtering conditions (e.g., multi-dimensional constraints).
-
-4. **Dynamic Data Handling:**
-   - Optimize the index for dynamic datasets where vectors and scalar values are updated frequently.
-
----
-
+The project began in 2024 as coursework for a database systems class. The planner, the benchmark and the current B+ tree were added in December 2026.
