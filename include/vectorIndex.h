@@ -23,6 +23,13 @@ public:
         : tree(order), dimension(0), hnswIndex(nullptr), space(nullptr), hnswM(16), hnswEfConstruction(200), hnswEfSearch(200) 
     {}
 
+    ~VectorIndex() {
+        delete hnswIndex;
+        delete space;
+    }
+    VectorIndex(const VectorIndex&) = delete;
+    VectorIndex& operator=(const VectorIndex&) = delete;
+
     void insert(const std::vector<float>& vec, float s) {
         if (vec.empty()) {
             throw std::invalid_argument("Cannot insert empty vector");
