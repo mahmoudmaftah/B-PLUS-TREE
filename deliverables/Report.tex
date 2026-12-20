@@ -1,0 +1,201 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern,microtype,amsmath,amssymb,booktabs,graphicx,xcolor}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{pgfplots}
+\usepackage[hidelinks]{hyperref}
+\pgfplotsset{compat=1.16}
+\definecolor{cplan}{HTML}{C0392B}
+\definecolor{chnsw}{HTML}{2C5F8A}
+\definecolor{cscan}{HTML}{6B6B6B}
+\definecolor{cpost}{HTML}{3B8C6E}
+\definecolor{cbin}{HTML}{B07D2B}
+\setlength{\parskip}{3pt}
+\title{Cost-Based Planning for Filtered Vector Search\\\large Combining a B+ tree and an HNSW graph}
+\author{Mahmoud Maftah}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent A filtered vector search asks for the $k$ vectors nearest to a query among the rows whose attribute lies in a range. Graph indexes answer the unfiltered question quickly, but slow down when few rows match and can fail when the matching rows are far from the query. This report describes an index that pairs an HNSW graph with a B+ tree on the attribute. The tree counts the matching rows in logarithmic time, and a planner uses the count and costs measured on the machine to choose between an exact scan and a graph walk. A walk that costs more than the scan was predicted to cost is abandoned for the scan. On SIFT-1M at a recall of at least 0.95, the index is 126 times as fast as hnswlib's built-in filter when 0.1\% of the rows match and 1.8 times at 1\%. It is 4 to 7\% slower from 3\% upwards.
+\end{abstract}
+
+\section{Problem}
+
+Each of $N$ rows holds a vector in $\mathbb{R}^d$ and a scalar attribute, such as a price or a date. A query gives a vector $q$, a number $k$ and a range $[l, h]$. The answer is the $k$ rows nearest to $q$ in Euclidean distance among the $S$ rows whose attribute is in the range.
+
+There are two natural ways to answer it. A \emph{scan} reads the matching rows and computes every distance. It is exact and costs time proportional to $S$. A \emph{graph walk} moves through an HNSW graph~\cite{hnsw} from row to row towards $q$ and keeps the rows that match. It needs few distances when many rows match, and many when few do. Neither is best everywhere: in the measurements below, the better of the two changes between 1\% and 3\% of matching rows.
+
+\section{Design}
+
+\subsection{Counting with the B+ tree}
+
+Every node of the B+ tree stores the number of values below it. The number of values smaller than a key then follows from one path from the root to a leaf, and
+\[
+S = \mathrm{countLessOrEqual}(h) - \mathrm{countLess}(l)
+\]
+needs two such paths, whatever the size of the range. The same tree lists the matching rows for the scan by following its linked leaves.
+
+\subsection{Cost model}
+
+The planner compares two predicted times. A scan costs
+\[
+T_{\text{scan}} = c_s\,S .
+\]
+For the walk, let $\mathit{ef}$ be the number of matching rows to collect before it may stop. If the attribute is independent of the vectors, matching rows are spread evenly, so collecting $\mathit{ef}$ of them takes about as long as collecting $\mathit{ef}\cdot N/S$ rows without a filter:
+\[
+T_{\text{graph}} = e^{a}\left(\min\!\left(\mathit{ef}\cdot\frac{N}{S},\; N\right)\right)^{b} .
+\]
+The constants $c_s$, $a$ and $b$ are measured after a bulk load, and again each time insertions double the index. The calibration times real scans, and real unfiltered walks at increasing $\mathit{ef}$, and fits $a$ and $b$ on a logarithmic scale. Each measurement uses fresh random queries: repeating one query times the processor's cache, and an early version that did so chose the scan when the walk was three times as fast.
+
+\subsection{Switching in the middle of a query}
+
+The walk's cost model fails when the attribute and the vectors are correlated. If every matching row is far from $q$, the walk crosses most of the graph before it finds one. The planner cannot see this in advance, so it limits the damage instead. A planned walk may spend only what the scan was predicted to cost, both in distance computations and in elapsed time. Past that limit the query switches to the scan and returns an exact answer. If the predictions hold, the total is at most about twice the cost of the scan.
+
+Elapsed time is needed as well as the number of distances: long walks outgrow the processor's cache, so each distance becomes slower. With the first limit alone, queries cost 2.5 to 3.7 times as much as the scan.
+
+\section{Experiments}
+
+\subsection{Setup}
+
+The data is SIFT-1M~\cite{annb}: one million vectors of dimension 128, with Euclidean distance and $k=10$. The attribute is uniform on $[0,1]$ and ranges are placed at random. All methods share one graph ($M=16$, $\mathit{efConstruction}=200$) built with hnswlib 0.8.0~\cite{hnswlib}. Queries run on one thread of an Intel Core i7-13700HX, compiled with g++~13 on Linux under WSL~2. Each figure uses 1,000 queries, or 200 in Section~\ref{sec:corr}; very slow methods use fewer, but at least 50.
+
+The methods are the exact scan, the planner, and three others:
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item \textbf{hnswlib filter:} the library's own filtered search, which passes a predicate to the walk.
+\item \textbf{Post-filter:} fetch a fixed number of neighbors, then drop those outside the range.
+\item \textbf{Binomial:} the first design of this project (2024). It fetches the smallest number of candidates $O$ for which, with $X\sim\mathrm{Binomial}(O, S/N)$, $\Pr(X<k)\le 0.01$.
+\end{itemize}
+Each tunable method uses the cheapest tested setting that reaches a recall@10 of 0.95. The binomial method chooses its own.
+
+\subsection{Independent attribute}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.82\linewidth,height=7.2cm,
+ xlabel={Rows matching the filter (\%)},ylabel={Queries per second},
+ xtick={0.1,1,3,10,30,100},xticklabels={0.1,1,3,10,30,100},
+ xmin=0.08,xmax=125,ymin=10,ymax=30000,grid=major,grid style={gray!18},
+ legend style={at={(1.02,1)},anchor=north west,draw=none,font=\small},legend cell align=left,
+ every axis plot/.append style={thick,mark size=1.9pt}]
+\addplot[cscan,dashed,mark=square*,mark options={solid}] coordinates {(0.1,14944)(1,1577)(3,523)(10,157)(30,50)(100,16)};
+\addplot[cbin,mark=diamond*] coordinates {(0.1,50)(1,391)(3,963)(10,2252)(30,3804)(100,5439)};
+\addplot[cpost,mark=triangle*] coordinates {(0.1,72)(1,548)(3,1421)(10,3635)(30,6295)(100,8706)};
+\addplot[chnsw,mark=o] coordinates {(0.1,116)(1,856)(3,2196)(10,4500)(30,6746)(100,8789)};
+\addplot[cplan,very thick,mark=*] coordinates {(0.1,14609)(1,1575)(3,2101)(10,4187)(30,6392)(100,8464)};
+\legend{Scan,Binomial,Post-filter,hnswlib filter,Planner}
+\end{loglogaxis}
+\end{tikzpicture}
+\caption{Throughput at a recall of at least 0.95. The planner follows the scan when few rows match and the graph when many do.}
+\label{fig:qps}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Rows matching & Scan & Binomial & Post-filter & hnswlib filter & Planner\\
+\midrule
+0.1\% & \textbf{14,944} & 50 & 72 & 116 & 14,609\\
+1\% & \textbf{1,577} & 391 & 548 & 856 & 1,575\\
+3\% & 523 & 963 & 1,421 & \textbf{2,196} & 2,101\\
+10\% & 157 & 2,252 & 3,635 & \textbf{4,500} & 4,187\\
+30\% & 50 & 3,804 & 6,295 & \textbf{6,746} & 6,392\\
+100\% & 16 & 5,439 & 8,706 & \textbf{8,789} & 8,464\\
+\bottomrule
+\end{tabular}
+\caption{Queries per second on one thread, independent attribute.}
+\label{tab:qps}
+\end{table}
+
+Figure~\ref{fig:qps} and Table~\ref{tab:qps} give the results. The planner always picks the better path and stays within 7\% of the fastest method. Its advantage at 0.1\% and 1\% comes from choosing the scan, not from a faster scan or walk: hnswlib always walks the graph. From 3\% upwards both walk the same graph. The planner is 4 to 7\% slower there, a cost of counting, planning and checking the limit.
+
+The binomial method reaches the target recall but overshoots it, because asking for a failure probability of 1\% fetches more candidates than a recall of 0.95 needs.
+
+\subsection{Correlated attribute}
+\label{sec:corr}
+
+Here the attribute is the rank of each row by its distance from one chosen row. The queries are the 200 nearest to that row and ask for the 10\% or 50\% of rows farthest from it, the worst case for a graph walk.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Rows matching & Scan & Binomial & Post-filter & hnswlib filter & Planner\\
+\midrule
+10\%, all far & \textbf{154} & recall 0 & recall 0 & 3 & 74\\
+50\%, all far & \textbf{30} & recall 0 & recall 0 & 5 & 15\\
+\bottomrule
+\end{tabular}
+\caption{Queries per second when every matching row is far from the query.}
+\label{tab:corr}
+\end{table}
+
+The candidate-based methods return no correct neighbor at all (Table~\ref{tab:corr}), since none of their candidates is in the range. This is where the independence assumption of the 2024 design breaks. The planner starts with a walk, gives up and scans, for 2.1 and 2.0 times the cost of the scan alone. It remains 25 and 3 times as fast as hnswlib's filter, which does find the answer but visits most of the graph.
+
+\subsection{The B+ tree}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.48\linewidth,height=5.6cm,xlabel={Rows in the range},ylabel={Time (ns)},
+ grid=major,grid style={gray!18},ymin=50,ymax=2e7,legend pos=north west,legend style={draw=none,font=\small},legend cell align=left,
+ every axis plot/.append style={thick,mark size=1.8pt}]
+\addplot[cscan,dashed,mark=square*,mark options={solid}] coordinates {(100,1020)(999,5755)(10001,64757)(100049,572203)(1000000,6665556)};
+\addplot[cplan,mark=*] coordinates {(100,543)(999,630)(10001,626)(100049,667)(1000000,98)};
+\legend{Walk the leaves,Count from sizes}
+\end{loglogaxis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{semilogxaxis}[width=0.48\linewidth,height=5.6cm,xlabel={Tree order},ylabel={Time per insertion (ns)},
+ log basis x=2,xtick={4,16,64,256,1024},xticklabels={4,16,64,256,1024},ymin=0,ymax=1400,grid=major,grid style={gray!18},
+ every axis plot/.append style={thick,mark size=1.8pt}]
+\addplot[chnsw,mark=*] coordinates {(4,1302)(8,1042)(16,515)(32,488)(64,450)(128,346)(256,439)(512,518)(1024,710)};
+\end{semilogxaxis}
+\end{tikzpicture}
+\caption{The B+ tree with one million random keys. Left: counting the rows in a range. Right: insertion cost by order.}
+\label{fig:tree}
+\end{figure}
+
+The planner counts on every query, so counting must be cheap. Figure~\ref{fig:tree} (left) shows that it takes about 0.6~$\mu$s whatever the size of the range, where walking the leaves grows to 6.7~ms. A range that covers every key is faster still, because both paths stay at the edge of the tree and in the cache.
+
+Insertion is fastest at orders between 32 and 256 (right). Small nodes make the tree deep, and large ones spend their time shifting keys. The index uses order 64.
+
+The 2024 version of the tree searched the whole tree for a parent at each insertion. Inserting 100,000 keys at order 64 took 3,296~ns per key with it, against 190~ns now, and its cost per key grew in proportion to the number of keys.
+
+\section{Correctness}
+
+The B+ tree is compared with \texttt{std::multimap} under random insertions and deletions, and the order, occupancy, sizes and links of its nodes are checked along the way. The index is compared with brute force, including after removals and attribute changes. The tests also run under the address and undefined-behavior sanitizers.
+
+This testing uncovered errors in the 2024 version. Range counts used $\mathrm{countLessOrEqual}(l-1)$, which is only right for integer keys; for real keys in $[0,1]$ it reported 12,026 rows instead of 1,964. Sizes became stale when a node borrowed from its sibling, merging internal nodes was missing, and each insertion searched the whole tree for a parent. Measurements made with that version are not used here.
+
+\section{Limits}
+
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item One dataset was measured, with a synthetic attribute. Real attributes are usually partly correlated with the vectors, which lies between the two cases shown.
+\item The planner does not learn from earlier queries, so a correlated filter pays for the abandoned walk every time.
+\item The index lives in memory and is not persisted. Searches can run in parallel with each other, but not with updates.
+\item The filter is a range on one attribute.
+\end{itemize}
+
+\section{Reproducing the results}
+
+The code is at \url{https://github.com/mahmoudmaftah/B-PLUS-TREE}. The programs are:
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item \texttt{make test}: the tests;
+\item \texttt{bench/filtered\_search.cpp}: Tables~\ref{tab:qps} and~\ref{tab:corr};
+\item \texttt{bench/tree.cpp}: Figure~\ref{fig:tree}.
+\end{itemize}
+
+The project began in 2024 as coursework for a database systems class. The planner, the current B+ tree and the experiments were added in December 2026, with the help of an AI coding assistant (Claude).
+
+\begin{thebibliography}{9}\setlength{\itemsep}{0pt}
+\bibitem{hnsw} Y.~Malkov and D.~Yashunin. Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs. \emph{IEEE TPAMI}, 2020. arXiv:1603.09320.
+\bibitem{hnswlib} hnswlib, version 0.8.0. \url{https://github.com/nmslib/hnswlib}.
+\bibitem{annb} ANN-Benchmarks, dataset \texttt{sift-128-euclidean}. \url{http://ann-benchmarks.com}.
+\end{thebibliography}
+\end{document}

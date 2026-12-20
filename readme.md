@@ -78,6 +78,7 @@ make all
 | `include/BPlusTree4.h` | B+ tree with duplicate keys and range counts |
 | `include/probabilisticVectorIndex.h` | Earlier design: fetches enough HNSW candidates that, under a binomial model, *k* of them match with high probability |
 | `include/vectorIndex.h`, `include/naiveVectorIndex.h` | Earlier design with a fixed number of candidates, and a brute-force baseline |
-| `deliverables/Report.pdf` | Report on the earlier designs |
+| `deliverables/Report.pdf` | Report on the design and the experiments |
+| `bench/` | Benchmarks of the search and of the tree |
 
 The project began in 2024 as coursework for a database systems class. The planner, the benchmark and the current B+ tree were added in December 2026.

@@ -1,0 +1,14 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: make test
+      - run: make clean && make test CXXFLAGS="-O1 -g -std=c++17 -fsanitize=address,undefined -DNO_MANUAL_VECTORIZATION"

@@ -6,7 +6,7 @@ HEADERS := $(wildcard include/*.h)
 TESTS := build/tree_test build/filtered_index_test
 
 .PHONY: all test clean
-all: $(TESTS) build/filtered_search
+all: $(TESTS) build/filtered_search build/tree
 
 test: $(TESTS)
 	./build/tree_test
